@@ -119,16 +119,17 @@ class Query:
         self.jobs.append(job)
         return job
 
-    def request_device_id(self, force_renew = False):
+    def request_device_id(self, force_renew = False, retry_count=0):
         """
         获取加密后的浏览器特征 ID
         :return:
         """
+        max_retries = 3  # 最大重试次数
         expire_time =  self.session.cookies.get('RAIL_EXPIRATION')
         if not force_renew and expire_time and int(expire_time) - time_int_ms() > 0:
             return
         if 'pjialin' not in API_GET_BROWSER_DEVICE_ID:
-            return self.request_device_id2()
+            return self.request_device_id2(retry_count=retry_count)
         response = self.session.get(API_GET_BROWSER_DEVICE_ID)
         if response.status_code == 200:
             try:
@@ -148,11 +149,14 @@ class Query:
                         'RAIL_DEVICEID': Config().RAIL_DEVICEID,
                     })
             except:
-                return self.request_device_id()
+                if retry_count < max_retries:
+                    return self.request_device_id(force_renew, retry_count + 1)
         else:
-            return self.request_device_id()
+            if retry_count < max_retries:
+                return self.request_device_id(force_renew, retry_count + 1)
 
-    def request_device_id2(self):
+    def request_device_id2(self, retry_count=0):
+        max_retries = 3  # 最大重试次数
         headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.61 Safari/537.36"
         }
@@ -174,9 +178,11 @@ class Query:
                            'RAIL_DEVICEID': Config().RAIL_DEVICEID,
                        })
             except:
-                return self.request_device_id2()
+                if retry_count < max_retries:
+                    return self.request_device_id2(retry_count + 1)
         else:
-            return self.request_device_id2()
+            if retry_count < max_retries:
+                return self.request_device_id2(retry_count + 1)
 
     @classmethod
     def wait_for_ready(cls):

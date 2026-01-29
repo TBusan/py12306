@@ -16,11 +16,16 @@ def main():
     CommonLog.print_configs()
     App.did_start()
 
+    print('[DEBUG] Before App.run_check()...')
     App.run_check()
+    print('[DEBUG] After App.run_check()...')
     Query.check_before_run()
+    print('[DEBUG] After Query.check_before_run()...')
 
     ####### 运行任务
+    print('[DEBUG] About to call Web.run()...')
     Web.run()
+    print('[DEBUG] Web.run() returned')
     Cdn.run()
     User.run()
     Query.run()

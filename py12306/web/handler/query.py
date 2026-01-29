@@ -9,7 +9,7 @@ from py12306.query.query import Query
 query = Blueprint('query', __name__)
 
 
-@query.route('/query', methods=['GET'])
+@query.route('/query', methods=['GET'], endpoint='query_lists')
 @jwt_required
 def query_lists():
     """

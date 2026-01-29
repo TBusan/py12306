@@ -27,7 +27,7 @@ def index():
     return result
 
 
-@app.route('/app/menus', methods=['GET'])
+@app.route('/app/menus', methods=['GET'], endpoint='menus')
 @jwt_required
 def menus():
     """
@@ -43,7 +43,7 @@ def menus():
     return jsonify(menus)
 
 
-@app.route('/app/actions', methods=['GET'])
+@app.route('/app/actions', methods=['GET'], endpoint='actions')
 @jwt_required
 def actions():
     """
