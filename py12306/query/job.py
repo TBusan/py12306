@@ -1,5 +1,6 @@
 from datetime import timedelta
 from datetime import datetime
+import time
 
 from py12306.app import app_available_check
 from py12306.cluster.cluster import Cluster
@@ -13,6 +14,7 @@ from py12306.log.user_log import UserLog
 from py12306.order.order import Order
 from py12306.user.user import User
 from py12306.helpers.event import Event
+from py12306.helpers.optimize import AdaptiveInterval, TicketCache, PerformanceMonitor, AccountRotator
 
 
 class Job:
@@ -68,11 +70,33 @@ class Job:
 
     max_buy_time = 32
 
+    # 优化组件
+    adaptive_interval = None  # 自适应间隔控制器
+    ticket_cache = None       # 余票缓存
+    performance_monitor = None  # 性能监控器
+    account_rotator = None    # 账号轮询器
+    enable_smart_interval = True   # 是否启用智能间隔
+    enable_cache = True            # 是否启用缓存
+    enable_monitor = True          # 是否启用监控
+    enable_account_rotation = False # 是否启用账号轮询（注意：会改变指定的下单账号）
+
     def __init__(self, info, query):
         self.cluster = Cluster()
         self.query = query
         self.init_data(info)
         self.update_interval()
+
+        # 初始化优化组件
+        base_interval = get_interval_num(self.interval) if self.interval else 1.0
+        if self.enable_smart_interval and Config().ENABLE_SMART_INTERVAL:
+            self.adaptive_interval = AdaptiveInterval(base_interval=base_interval)
+        if self.enable_cache and Config().ENABLE_QUERY_CACHE:
+            self.ticket_cache = TicketCache(ttl=2.0)  # 2秒缓存
+        if self.enable_monitor and Config().ENABLE_PERFORMANCE_MONITOR:
+            self.performance_monitor = PerformanceMonitor()
+        # 初始化账号轮询器（如果启用了多账号）
+        if Config().USER_ACCOUNTS and len(Config().USER_ACCOUNTS) > 1:
+            self.account_rotator = AccountRotator(Config().USER_ACCOUNTS)
 
     def init_data(self, info):
         self.id = md5(info)
@@ -157,10 +181,20 @@ class Job:
 
     def query_by_date(self, date):
         """
-        通过日期进行查询
+        通过日期进行查询（支持缓存）
         :return:
         """
         date = self.judge_date_legal(date)
+
+        # 检查缓存
+        if self.enable_cache and self.ticket_cache:
+            cached_data = self.ticket_cache.get(
+                self.left_station, self.arrive_station, date
+            )
+            if cached_data is not None:
+                QueryLog.add_log('[缓存] 使用缓存的查询结果')
+                return cached_data
+
         from py12306.helpers.cdn import Cdn
         QueryLog.add_log(('\n' if not is_main_thread() else '') + QueryLog.MESSAGE_QUERY_START_BY_DATE.format(date,
                                                                                                               self.left_station,
@@ -169,9 +203,18 @@ class Job:
                                              arrive_station=self.arrive_station_code, type=self.query.api_type)
         if Config.is_cdn_enabled() and Cdn().is_ready:
             self.is_cdn = True
-            return self.query.session.cdn_request(url, timeout=self.query_time_out, allow_redirects=False)
-        self.is_cdn = False
-        return self.query.session.get(url, timeout=self.query_time_out, allow_redirects=False)
+            response = self.query.session.cdn_request(url, timeout=self.query_time_out, allow_redirects=False)
+        else:
+            self.is_cdn = False
+            response = self.query.session.get(url, timeout=self.query_time_out, allow_redirects=False)
+
+        # 缓存成功的响应
+        if self.enable_cache and self.ticket_cache and response.status_code == 200:
+            self.ticket_cache.set(
+                self.left_station, self.arrive_station, date, response
+            )
+
+        return response
 
     def handle_response(self, response):
         """
@@ -260,6 +303,12 @@ class Job:
         :param response:
         :return:
         """
+        # 记录性能监控
+        if self.enable_monitor and self.performance_monitor:
+            response_time = response.elapsed.total_seconds() if hasattr(response, 'elapsed') else 0
+            is_success = response.status_code == 200
+            self.performance_monitor.record_query(is_success, response_time)
+
         if response.status_code != 200:
             QueryLog.print_query_error(response.reason, response.status_code)
             if self.interval_additional < self.interval_additional_max:
@@ -306,11 +355,18 @@ class Job:
         Query().jobs.pop(index)
 
     def safe_stay(self):
-        origin_interval = get_interval_num(self.interval)
-        interval = origin_interval + self.interval_additional
-        QueryLog.add_stay_log(
-            '%s + %s' % (origin_interval, self.interval_additional) if self.interval_additional else origin_interval)
-        stay_second(interval)
+        if self.enable_smart_interval and self.adaptive_interval:
+            # 使用智能自适应间隔
+            interval = self.adaptive_interval.calculate_interval()
+            QueryLog.add_stay_log(f'[智能] {interval:.2f}s')
+            stay_second(interval)
+        else:
+            # 使用原始间隔计算方式
+            origin_interval = get_interval_num(self.interval)
+            interval = origin_interval + self.interval_additional
+            QueryLog.add_stay_log(
+                '%s + %s' % (origin_interval, self.interval_additional) if self.interval_additional else origin_interval)
+            stay_second(interval)
 
     def set_passengers(self, passengers):
         UserLog.print_user_passenger_init_success(passengers)
@@ -322,10 +378,15 @@ class Job:
         self.current_order_seat = OrderSeatType.dicts.get(seat)
 
     def get_user(self):
+        # 如果启用了账号轮询且支持多账号
+        if self.enable_account_rotation and self.account_rotator:
+            # 获取健康的账号
+            account = self.account_rotator.get_next_account()
+            if account:
+                return User.get_user(str(account.get('key', '')))
+
+        # 使用指定的账号
         user = User.get_user(self.account_key)
-        # if not user.check_is_ready(): # 这里不需要检测了，后面获取乘客时已经检测过
-        #     #
-        #     pass
         return user
 
     def check_passengers(self):

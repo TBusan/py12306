@@ -6,7 +6,10 @@ from py12306.helpers.func import *
 from py12306.helpers.request import Request
 from py12306.log.query_log import QueryLog
 from py12306.query.job import Job
+from py12306.query.async_job import AsyncJob
 from py12306.helpers.api import API_QUERY_INIT_PAGE, API_GET_BROWSER_DEVICE_ID
+from py12306.helpers.optimize import TaskSharding
+import asyncio
 
 
 @singleton
@@ -27,6 +30,11 @@ class Query:
     retry_time = 3
     is_ready = False
     api_type = None  # Query api url, Current know value  leftTicket/queryX | leftTicket/queryZ
+
+    # 异步模式支持
+    is_async_mode = False
+    concurrency_controller = None
+    async_jobs = []  # 异步任务列表
 
     def __init__(self):
         self.session = Request()
@@ -63,12 +71,21 @@ class Query:
         self.is_ready = True
 
     def start(self):
-        # return # DEBUG
+        """
+        启动查询
+        支持同步和异步两种模式
+        """
+        # 检查是否启用异步模式
+        if hasattr(Config(), 'QUERY_ASYNC_ENABLED') and Config().QUERY_ASYNC_ENABLED:
+            self.is_async_mode = True
+            QueryLog.add_quick_log('=== 启用异步高并发查询模式 ===').flush()
+            return asyncio.run(self.start_async())
+
+        # 同步模式（原有逻辑）
         QueryLog.init_data()
         stay_second(3)
-        # 多线程
         while True:
-            if Config().QUERY_JOB_THREAD_ENABLED:  # 多线程
+            if Config().QUERY_JOB_THREAD_ENABLED:
                 if not self.is_in_thread:
                     self.is_in_thread = True
                     create_thread_and_run(jobs=self.jobs, callback_name='run', wait=Const.IS_TEST)
@@ -80,14 +97,77 @@ class Query:
                 jobs_do(self.jobs, 'run')
                 if Const.IS_TEST: return
 
-        # while True:
-        #     app_available_check()
-        #     if Config().QUERY_JOB_THREAD_ENABLED:  # 多线程
-        #         create_thread_and_run(jobs=self.jobs, callback_name='run')
-        #     else:
-        #         for job in self.jobs: job.run()
-        #     if Const.IS_TEST: return
-        # self.refresh_jobs()  # 刷新任务
+    async def start_async(self):
+        """
+        异步模式启动
+        使用 asyncio 实现高并发查询
+        """
+        from py12306.helpers.async_request import ConcurrencyController
+
+        QueryLog.init_data()
+        QueryLog.add_quick_log('正在初始化异步查询...').flush()
+
+        # 初始化并发控制器
+        max_concurrent = Config().QUERY_CONCURRENT_LIMIT if hasattr(Config(), 'QUERY_CONCURRENT_LIMIT') else 50
+        self.concurrency_controller = ConcurrencyController(max_concurrent=max_concurrent)
+
+        # 初始化异步任务
+        await self.init_async_jobs()
+
+        QueryLog.add_quick_log(f'=== 异步查询已启动，并发数: {max_concurrent} ===').flush()
+        stay_second(2)
+
+        # 启动所有异步任务
+        while self.async_jobs:
+            # 并发执行所有任务
+            tasks = []
+            for job in self.async_jobs:
+                if job.is_alive:
+                    tasks.append(job.run())
+
+            if not tasks:
+                break
+
+            # 并发执行所有任务
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+            if Const.IS_TEST:
+                return
+
+            # 如果不是多线程模式，执行一次后退出
+            if not Config().QUERY_JOB_THREAD_ENABLED:
+                break
+
+            await asyncio.sleep(self.retry_time)
+
+        # 关闭所有异步任务
+        for job in self.async_jobs:
+            await job.close()
+
+    async def init_async_jobs(self):
+        """初始化异步任务列表"""
+        self.async_jobs = []
+
+        # 任务分片支持
+        sharding_enabled = hasattr(Config(), 'QUERY_JOB_SHARDING_ENABLED') and Config().QUERY_JOB_SHARDING_ENABLED
+
+        if sharding_enabled:
+            node_id = Config().NODE_SHARDING
+            total_nodes = Config().NODE_COUNT
+            sharding = TaskSharding(node_id=node_id, total_nodes=total_nodes)
+
+            for i, job_info in enumerate(self.query_jobs):
+                if sharding.should_handle_job(i):
+                    job = AsyncJob(info=job_info, query=self, concurrency_controller=self.concurrency_controller)
+                    self.async_jobs.append(job)
+                else:
+                    QueryLog.add_quick_log(f'[分片] 跳过任务 {i} (由节点 {i % total_nodes} 处理)').flush()
+        else:
+            for job_info in self.query_jobs:
+                job = AsyncJob(info=job_info, query=self, concurrency_controller=self.concurrency_controller)
+                self.async_jobs.append(job)
+
+        QueryLog.print_init_jobs(jobs=self.async_jobs)
 
     def refresh_jobs(self):
         """
@@ -110,8 +190,23 @@ class Query:
         QueryLog.print_init_jobs(jobs=self.jobs)
 
     def init_jobs(self):
-        for job in self.query_jobs:
-            self.init_job(job)
+        # 任务分片支持
+        sharding_enabled = Config().QUERY_JOB_SHARDING_ENABLED
+        if sharding_enabled:
+            node_id = Config().NODE_SHARDING_ID
+            total_nodes = Config().NODE_COUNT
+            sharding = TaskSharding(node_id=node_id, total_nodes=total_nodes)
+
+            # 只初始化分配给当前节点的任务
+            for i, job in enumerate(self.query_jobs):
+                if sharding.should_handle_job(i):
+                    self.init_job(job)
+                else:
+                    QueryLog.add_quick_log(f'[分片] 跳过任务 {i} (由节点 {i % total_nodes} 处理)').flush()
+        else:
+            # 初始化所有任务
+            for job in self.query_jobs:
+                self.init_job(job)
         QueryLog.print_init_jobs(jobs=self.jobs)
 
     def init_job(self, job):

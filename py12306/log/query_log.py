@@ -8,6 +8,7 @@ from py12306.config import Config
 from py12306.cluster.cluster import Cluster
 from py12306.log.base import BaseLog
 from py12306.helpers.func import *
+from py12306.helpers.optimize import PerformanceMonitor
 
 
 @singleton
@@ -198,3 +199,31 @@ class QueryLog(BaseLog):
     def save_data(self):
         with open(self.data_path, 'w') as file:
             file.write(json.dumps(self.data))
+
+    @classmethod
+    def print_performance_stats(cls, monitor=None):
+        """
+        打印性能统计数据
+        :param monitor: PerformanceMonitor 实例
+        """
+        self = cls()
+        if not monitor:
+            return
+
+        stats = monitor.get_stats()
+        self.add_quick_log('')
+        self.add_quick_log('========== 性能统计 ==========')
+        self.add_quick_log(f'总查询次数: {stats["total_queries"]}')
+        self.add_quick_log(f'成功次数: {stats["success_count"]}')
+        self.add_quick_log(f'失败次数: {stats["fail_count"]}')
+        self.add_quick_log(f'成功率: {stats["success_rate"]:.2%}')
+        self.add_quick_log(f'平均响应时间: {stats["avg_response_time"]:.2f}s')
+        self.add_quick_log(f'发现余票次数: {stats["tickets_found"]}')
+        self.add_quick_log(f'下单成功: {stats["orders_success"]}')
+        self.add_quick_log(f'下单失败: {stats["orders_fail"]}')
+        self.add_quick_log(f'运行时间: {stats["uptime"]:.0f}s')
+        self.add_quick_log(f'查询速度: {stats["queries_per_second"]:.2f} 次/秒')
+        self.add_quick_log('==============================')
+        self.add_quick_log('')
+        self.flush()
+        return self

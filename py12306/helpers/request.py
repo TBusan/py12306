@@ -57,6 +57,17 @@ class Request(HTMLSession):
             if not 'timeout' in kwargs:
                 from py12306.config import Config
                 kwargs['timeout'] = Config().TIME_OUT_OF_REQUEST
+
+            # 自动添加随机请求头（如果没有提供 headers）
+            if 'headers' not in kwargs or not kwargs['headers']:
+                from py12306.helpers.optimize import HeaderGenerator
+                kwargs['headers'] = HeaderGenerator.generate_headers()
+            elif kwargs.get('headers') and 'User-Agent' not in kwargs.get('headers', {}):
+                # 如果提供了 headers 但没有 User-Agent，自动添加
+                from py12306.helpers.optimize import HeaderGenerator
+                random_headers = HeaderGenerator.generate_headers()
+                kwargs['headers']['User-Agent'] = random_headers['User-Agent']
+
             response = super().request(*args, **kwargs)
             return response
         except RequestException as e:

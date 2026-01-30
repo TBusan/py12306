@@ -1,4 +1,5 @@
 -i https://pypi.tuna.tsinghua.edu.cn/simple
+aiohttp>=3.8.0
 appdirs==1.4.3
 beautifulsoup4==4.7.0
 bs4==0.0.1
