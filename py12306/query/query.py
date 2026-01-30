@@ -140,10 +140,6 @@ class Query:
 
             await asyncio.sleep(self.retry_time)
 
-        # 关闭所有异步任务
-        for job in self.async_jobs:
-            await job.close()
-
     async def init_async_jobs(self):
         """初始化异步任务列表"""
         self.async_jobs = []

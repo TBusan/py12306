@@ -167,19 +167,11 @@ class AsyncResponse:
 
     @property
     def text(self) -> str:
-        """响应文本"""
-        if self._text is None and self._response:
-            # 注意：这里需要同步获取，实际使用时需要注意
-            import asyncio
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    # 如果在运行中的事件循环，使用 create_task
-                    import warnings
-                    warnings.warn("在异步上下文中调用 .text 属性可能导致问题")
-                self._text = asyncio.get_event_loop().run_until_complete(self._response.text())
-            except:
-                self._text = ""
+        """响应文本（警告：在异步上下文中应使用 text_async()）"""
+        if self._text is None:
+            import warnings
+            warnings.warn("在异步上下文中不应访问 .text 属性，请使用 await text_async()")
+            self._text = ""
         return self._text or ""
 
     async def text_async(self) -> str:
@@ -198,18 +190,13 @@ class AsyncResponse:
         return self._json if self._json else (default if default is not None else {})
 
     def json(self, default=None) -> Dict[str, Any]:
-        """同步解析 JSON（兼容性接口）"""
+        """同步解析 JSON（兼容性接口，警告：在异步上下文中应使用 json_async()）"""
         if self._json is not None:
             return self._json
 
-        import json
-        text = self.text
-        try:
-            self._json = json.loads(text)
-        except:
-            return default if default is not None else {}
-
-        return self._json if self._json is not None else (default if default is not None else {})
+        import warnings
+        warnings.warn("在异步上下文中不应调用 .json()，请使用 await json_async()")
+        return default if default is not None else {}
 
     async def close(self):
         """关闭响应"""

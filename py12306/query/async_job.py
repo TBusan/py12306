@@ -147,7 +147,12 @@ class AsyncJob:
 
     async def run(self):
         """异步运行主循环"""
-        await self.start()
+        # 初始化异步请求 session
+        await self.async_request.init_session()
+        try:
+            await self.start()
+        finally:
+            await self.async_request.close_session()
 
     async def start(self):
         """
@@ -253,9 +258,26 @@ class AsyncJob:
             self.ticket_info = ticket_info = result.split('|')
             if not self.is_trains_number_valid():
                 continue
-            QueryLog.add_log(QueryLog.MESSAGE_QUERY_LOG_OF_EVERY_TRAIN.format(self.get_info_of_train_number()))
+
+            train_no = self.get_info_of_train_number()
+            ticket_num = self.get_info_of_ticket_num()
+            order_text = self.get_info_of_order_text()
+
+            # 打印车次信息
+            QueryLog.add_log(QueryLog.MESSAGE_QUERY_LOG_OF_EVERY_TRAIN.format(train_no))
+
+            # 检查是否有硬座或无座配置
+            has_hard_seat_or_no_seat = self.allow_seats and any(s in ['硬座', '无座'] for s in self.allow_seats)
+
+            # 原始逻辑：is_has_ticket 检查
             if not self.is_has_ticket(ticket_info):
-                continue
+                # 如果配置了硬座或无座，跳过 is_has_ticket 检查，直接检查座位
+                if has_hard_seat_or_no_seat:
+                    QueryLog.add_log(f'[检测] 车次 {train_no} 状态: {ticket_num} / {order_text}，检查硬座/无座...')
+                else:
+                    QueryLog.add_log(f'[跳过] 车次 {train_no} 状态: {ticket_num} / {order_text}')
+                    continue
+
             allow_seats = self.allow_seats if self.allow_seats else list(Config.SEAT_TYPES.values())
             self.handle_seats(allow_seats, ticket_info)
             if not self.is_alive:
@@ -278,9 +300,30 @@ class AsyncJob:
         else:
             self.interval_additional = 0
 
-        # 异步解析 JSON
-        result_data = await response.json_async(default={})
-        result = result_data.get('data.result')
+        # 添加调试日志
+        try:
+            json_data = await response.json_async(default={})
+            QueryLog.add_log(f'[调试] HTTP {response.status_code}, 数据大小: {len(str(json_data))} 字节')
+
+            if 'data' not in json_data:
+                QueryLog.add_quick_log('[调试] 响应中没有 data 字段!')
+                QueryLog.add_quick_log(f'[调试] 响应内容: {str(json_data)[:200]}').flush()
+                return False
+
+            if 'result' not in json_data['data']:
+                QueryLog.add_quick_log('[调试] data 中没有 result 字段!')
+                QueryLog.add_quick_log(f'[调试] data内容: {str(json_data["data"])[:200]}').flush()
+                return False
+
+            result = json_data.get('data.result')
+            if result:
+                QueryLog.add_log(f'[调试] 解析成功，车次数量: {len(result)}')
+            else:
+                QueryLog.add_quick_log('[调试] result 为空或 False')
+        except Exception as e:
+            QueryLog.add_quick_log(f'[调试] 异步JSON解析失败: {str(e)}')
+            return False
+
         return result if result else False
 
     def handle_seats(self, allow_seats, ticket_info):
@@ -288,6 +331,11 @@ class AsyncJob:
         for seat in allow_seats:
             self.set_seat(seat)
             ticket_of_seat = ticket_info[self.current_seat]
+
+            # 打印所有配置座位的余票状态
+            train_no = self.get_info_of_train_number()
+            QueryLog.add_log(f'[座位] {train_no} - {seat}: {ticket_of_seat}')
+
             if not self.is_has_ticket_by_seat(ticket_of_seat):
                 continue
             QueryLog.print_ticket_seat_available(
@@ -460,5 +508,5 @@ class AsyncJob:
 
     async def close(self):
         """关闭资源"""
-        if self.async_request:
-            await self.async_request.close_session()
+        # session 已在 run() 方法的 finally 块中关闭
+        pass
